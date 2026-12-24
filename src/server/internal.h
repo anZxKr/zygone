@@ -146,9 +146,17 @@ struct osk {
     bool shift;                /* Shift went down for it alone */
   } fingers[MAX_FINGERS];
   struct {
-    struct canvas picture; /* the keyboard with no finger on it, kept */
-    int layer, mods[4];    /* what it was drawn for */
-    double s;
+    struct {
+      struct canvas picture;
+      int mods[4];
+      double s;
+      bool valid;
+    } layers[4];
+    struct canvas frame; /* scratch copy when keys are held, kept while shown */
+    int frame_layer, frame_mods[4];
+    double frame_s;
+    bool frame_valid;
+    int dirty_x1, dirty_y1, dirty_x2, dirty_y2;
   } base;
 };
 
@@ -209,7 +217,10 @@ struct server {
     bool scroll_queued;      /* scrolled() is on its way */
     /* More as last drawn whole, less the list's window onto list: a scroll
      * step only lays them out again. */
-    struct canvas card, list;
+    struct canvas card, list, frame, row;
+    bool more_valid, more_osk, more_camera, more_under_camera;
+    int more_brightness;
+    bool frame_card;
     int action, action_tab; /* what act() does, and on which tab */
     int actions;            /* how many of it wait */
     int brightness;         /* the panel's, in percent: 0 for not known */

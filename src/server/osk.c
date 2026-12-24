@@ -37,13 +37,19 @@ struct osk_key {
 };
 
 /* A character, what Shift makes of it, and its key. */
-#define K(label, shifted, code) {label, shifted, code, 0, TYPE, NO_GLYPH}
+#define K(label, shifted, code)                                                \
+  { label, shifted, code, 0, TYPE, NO_GLYPH }
 /* One the US keymap types with Shift: the key wraps its own Shift. */
-#define S(label, code) {label, NULL, code, PLUS_SHIFT, TYPE, NO_GLYPH}
-#define L(label, upper, code) {label, upper, code, LETTER, TYPE, NO_GLYPH}
-#define WORD(label, code) {label, NULL, code, 0, TYPE, NO_GLYPH}
-#define DRAWN(glyph, code) {"", NULL, code, 0, TYPE, glyph}
-#define GO(label, does) {label, NULL, 0, 0, does, NO_GLYPH}
+#define S(label, code)                                                         \
+  { label, NULL, code, PLUS_SHIFT, TYPE, NO_GLYPH }
+#define L(label, upper, code)                                                  \
+  { label, upper, code, LETTER, TYPE, NO_GLYPH }
+#define WORD(label, code)                                                      \
+  { label, NULL, code, 0, TYPE, NO_GLYPH }
+#define DRAWN(glyph, code)                                                     \
+  { "", NULL, code, 0, TYPE, glyph }
+#define GO(label, does)                                                        \
+  { label, NULL, 0, 0, does, NO_GLYPH }
 
 static const struct osk_key strip[] = {
     WORD("Esc", KEY_ESC),       WORD("Tab", KEY_TAB),
@@ -320,32 +326,73 @@ static void draw_keys(const struct canvas *c, const struct server *server,
 }
 
 void osk_forget(struct server *server) {
-  free(server->osk.base.picture.pixels);
-  server->osk.base.picture = (struct canvas){0};
+  for (int i = 0; i < 4; i++) {
+    free(server->osk.base.layers[i].picture.pixels);
+    server->osk.base.layers[i].picture = (struct canvas){0};
+    server->osk.base.layers[i].valid = false;
+  }
+  free(server->osk.base.frame.pixels);
+  server->osk.base.frame = (struct canvas){0};
+  server->osk.base.frame_valid = false;
+  server->osk.base.dirty_x1 = server->osk.base.dirty_y1 = 0;
+  server->osk.base.dirty_x2 = server->osk.base.dirty_y2 = 0;
 }
 
-/* Drawn whole for each touch, the keyboard took 21 ms on the A16 and 38 on the
- * A01, and the guest's frames waited. NULL when there is no memory. */
+/* Drawn whole once per layer/modifier/scale state and kept across layer
+ * switches. NULL when there is no memory. */
 static const uint32_t *base_of(struct server *server, int width, int height,
                                const struct osk_grid *g, double s) {
   struct osk *osk = &server->osk;
-  struct canvas *c = &osk->base.picture;
-  if (c->pixels && c->width == width && c->height == height &&
-      osk->base.s == s && osk->base.layer == osk->layer &&
-      memcmp(osk->base.mods, osk->mods, sizeof(osk->mods)) == 0)
+  const int layer = osk->layer;
+  if (layer < 0 || layer >= 4)
+    return NULL;
+  struct canvas *c = &osk->base.layers[layer].picture;
+  if (osk->base.layers[layer].valid && c->pixels && c->width == width &&
+      c->height == height && osk->base.layers[layer].s == s &&
+      memcmp(osk->base.layers[layer].mods, osk->mods, sizeof(osk->mods)) == 0)
     return c->pixels;
-  osk_forget(server);
+  free(c->pixels);
   *c = (struct canvas){malloc((size_t)width * (size_t)height * 4), width,
                        height};
-  if (!c->pixels)
+  if (!c->pixels) {
+    *c = (struct canvas){0};
+    osk->base.layers[layer].valid = false;
     return NULL;
+  }
   ground(c, 0, 0, width, height);
   draw_round_rect(c, 0, 0, width, s, 0, draw_colour(INK, 0.12));
   draw_keys(c, server, g, s, false);
-  osk->base.s = s;
-  osk->base.layer = osk->layer;
-  memcpy(osk->base.mods, osk->mods, sizeof(osk->mods));
+  osk->base.layers[layer].s = s;
+  memcpy(osk->base.layers[layer].mods, osk->mods, sizeof(osk->mods));
+  osk->base.layers[layer].valid = true;
+  if (osk->base.frame_layer == layer)
+    osk->base.frame_valid = false;
   return c->pixels;
+}
+
+static void add_dirty(int width, int height, double x1, double y1, double x2,
+                      double y2, int *dx1, int *dy1, int *dx2, int *dy2) {
+  const int ix1 = (int)fmax(floor(x1) - 2, 0),
+            iy1 = (int)fmax(floor(y1) - 2, 0);
+  const int ix2 = (int)fmin(ceil(x2) + 2, width),
+            iy2 = (int)fmin(ceil(y2) + 2, height);
+  if (ix1 >= ix2 || iy1 >= iy2)
+    return;
+  if (*dx1 >= *dx2) {
+    *dx1 = ix1;
+    *dy1 = iy1;
+    *dx2 = ix2;
+    *dy2 = iy2;
+  } else {
+    if (ix1 < *dx1)
+      *dx1 = ix1;
+    if (iy1 < *dy1)
+      *dy1 = iy1;
+    if (ix2 > *dx2)
+      *dx2 = ix2;
+    if (iy2 > *dy2)
+      *dy2 = iy2;
+  }
 }
 
 void osk_draw(struct server *server) {
@@ -360,15 +407,68 @@ void osk_draw(struct server *server) {
   const struct osk_grid g = grid_of(panel);
   const double k = (panel->zoom > 0 ? panel->zoom : 100) / 100.0,
                s = u_of(panel) * k; /* in the glass's pixels */
-  struct canvas c = {NULL, (int)lround(panel->width * k),
-                     (int)ceil(g.height * s)};
-  const size_t size = (size_t)c.width * (size_t)c.height * 4;
-  const uint32_t *base = base_of(server, c.width, c.height, &g, s);
-  if (!base || !(c.pixels = malloc(size)))
+  const int width = (int)lround(panel->width * k),
+            height = (int)ceil(g.height * s);
+  const size_t size = (size_t)width * (size_t)height * 4;
+  const uint32_t *base = base_of(server, width, height, &g, s);
+  if (!base)
     return;
-  memcpy(c.pixels, base, size);
-  draw_keys(&c, server, &g, s, true);
+  bool any_pressed = false;
+  for (int i = 0; i < MAX_FINGERS; i++)
+    if (server->osk.fingers[i].key) {
+      any_pressed = true;
+      break;
+    }
+  if (!any_pressed) {
+    panel->keyboard(panel, base, width, height, 0,
+                    panel->height - osk_height(server), k);
+    return;
+  }
+  struct canvas *fc = &server->osk.base.frame;
+  if (!fc->pixels || fc->width != width || fc->height != height) {
+    free(fc->pixels);
+    *fc = (struct canvas){malloc(size), width, height};
+    server->osk.base.frame_valid = false;
+    if (!fc->pixels) {
+      *fc = (struct canvas){0};
+      return;
+    }
+  }
+  struct canvas c = *fc;
+  if (server->osk.base.frame_valid &&
+      server->osk.base.frame_layer == server->osk.layer &&
+      server->osk.base.frame_s == s &&
+      memcmp(server->osk.base.frame_mods, server->osk.mods,
+             sizeof(server->osk.mods)) == 0) {
+    const int rx1 = server->osk.base.dirty_x1, ry1 = server->osk.base.dirty_y1;
+    const int rx2 = server->osk.base.dirty_x2, ry2 = server->osk.base.dirty_y2;
+    if (rx1 < rx2 && ry1 < ry2) {
+      const size_t span = (size_t)(rx2 - rx1) * 4;
+      for (int py = ry1; py < ry2; py++)
+        memcpy(&c.pixels[(size_t)py * (size_t)width + (size_t)rx1],
+               &base[(size_t)py * (size_t)width + (size_t)rx1], span);
+    }
+  } else {
+    memcpy(c.pixels, base, size);
+    server->osk.base.frame_valid = true;
+    server->osk.base.frame_layer = server->osk.layer;
+    server->osk.base.frame_s = s;
+    memcpy(server->osk.base.frame_mods, server->osk.mods,
+           sizeof(server->osk.mods));
+  }
+  int dx1 = 0, dy1 = 0, dx2 = 0, dy2 = 0;
   const struct row *rows = layers[server->osk.layer];
+  for (int r = 0; r < OSK_ROWS; r++)
+    for (int i = 0; i < rows[r].count; i++) {
+      const struct osk_key *key = &rows[r].keys[i];
+      if (!held_by_a_finger(server, key))
+        continue;
+      double x, w;
+      osk_slot(&g, rows[r].kind, i, &x, &w);
+      add_dirty(width, height, x * s, g.top[r] * s, (x + w) * s,
+                (g.top[r] + g.tall[r]) * s, &dx1, &dy1, &dx2, &dy2);
+    }
+  draw_keys(&c, server, &g, s, true);
   /* Over a character under a finger, upright only: on its side a key is wider
    * than the finger. */
   const bool upright = panel->width <= panel->height;
@@ -384,14 +484,19 @@ void osk_draw(struct server *server) {
     osk_slot(&g, rows[r].kind, server->osk.fingers[i].col, &x, &w);
     const double bx = fmin(fmax(x + w / 2 - 22, 4), g.width - 48),
                  by = g.top[r] - 52;
+    add_dirty(width, height, bx * s, by * s, (bx + 44) * s, (by + 48) * s, &dx1,
+              &dy1, &dx2, &dy2);
     draw_round_rect(&c, bx * s, by * s, 44 * s, 48 * s, 10 * s,
                     draw_colour(INK, 1));
     draw_text(&c, (bx + 22) * s, (by + 24) * s, 24 * s, 40 * s,
               draw_colour(0, 1), label_of(server, key));
   }
+  server->osk.base.dirty_x1 = dx1;
+  server->osk.base.dirty_y1 = dy1;
+  server->osk.base.dirty_x2 = dx2;
+  server->osk.base.dirty_y2 = dy2;
   panel->keyboard(panel, c.pixels, c.width, c.height, 0,
                   panel->height - osk_height(server), k);
-  free(c.pixels);
 }
 
 /* Taps move a modifier off, once, locked, off. Once and locked hold its key

@@ -58,19 +58,52 @@ static void draw_mask(const struct frame *f, const uint8_t *mask, int width,
   const int x1 = (int)floor(x), y1 = (int)floor(y);
   const int x2 = (int)ceil(x + width * scale),
             y2 = (int)ceil(y + height * scale);
-  for (int py = y1 < 0 ? 0 : y1; py < y2 && py < f->height; py++)
-    for (int px = x1 < 0 ? 0 : x1; px < x2 && px < f->width; px++) {
-      unsigned sum = 0;
-      for (int i = 0; i < 16; i++) {
-        const int sx = (int)floor((px + (i % 4 + 0.5) / 4 - x) / scale);
-        const int sy = (int)floor((py + (i / 4 + 0.5) / 4 - y) / scale);
-        if (sx >= 0 && sx < width && sy >= 0 && sy < height)
-          sum += mask[(size_t)sy * (size_t)width + (size_t)sx];
+  const int xs = x1 < 0 ? 0 : x1, xe = x2 < f->width ? x2 : f->width;
+  const int ys = y1 < 0 ? 0 : y1, ye = y2 < f->height ? y2 : f->height;
+  if (xs >= xe || ys >= ye || width <= 0 || height <= 0 || scale <= 0)
+    return;
+  const bool white = colour == 0xffffffu;
+  int sx[256][4];
+  for (int cx = xs; cx < xe; cx += 256) {
+    const int cw = xe - cx < 256 ? xe - cx : 256;
+    for (int k = 0; k < cw; k++) {
+      const int px = cx + k;
+      for (int i = 0; i < 4; i++) {
+        const int v = (int)floor((px + (i + 0.5) / 4 - x) / scale);
+        sx[k][i] = (v >= 0 && v < width) ? v : -1;
       }
-      uint32_t *pixel = &f->pixels[(size_t)py * (size_t)f->width + (size_t)px];
-      if (sum)
-        *pixel = mix(*pixel, colour, sum / 16);
     }
+    for (int py = ys; py < ye; py++) {
+      const uint8_t *rows[4];
+      for (int j = 0; j < 4; j++) {
+        const int sy = (int)floor((py + (j + 0.5) / 4 - y) / scale);
+        rows[j] =
+            (sy >= 0 && sy < height) ? mask + (size_t)sy * (size_t)width : NULL;
+      }
+      if (!rows[0] && !rows[1] && !rows[2] && !rows[3])
+        continue;
+      uint32_t *dst = &f->pixels[(size_t)py * (size_t)f->width + (size_t)cx];
+      for (int k = 0; k < cw; k++) {
+        const int *col = sx[k];
+        unsigned sum = 0;
+        for (int j = 0; j < 4; j++) {
+          const uint8_t *row = rows[j];
+          if (!row)
+            continue;
+          for (int i = 0; i < 4; i++)
+            if (col[i] >= 0)
+              sum += row[col[i]];
+        }
+        if (!sum)
+          continue;
+        const unsigned cov = sum / 16;
+        if (white && dst[k] == 0)
+          dst[k] = cov | (cov << 8) | (cov << 16);
+        else
+          dst[k] = mix(dst[k], colour, cov);
+      }
+    }
+  }
 }
 
 /* A set of masks of one size: all of ' ' to '~', or the menu's values. */
