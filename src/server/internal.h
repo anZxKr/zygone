@@ -131,6 +131,7 @@ struct keyboard {
 };
 
 struct osk_key;
+#define OSK_LAYERS 4
 /* Zygone's own keyboard, osk.c's. */
 struct osk {
   bool shown;
@@ -146,18 +147,11 @@ struct osk {
     bool shift;                /* Shift went down for it alone */
   } fingers[MAX_FINGERS];
   struct {
-    struct {
-      struct canvas picture;
-      int mods[4];
-      double s;
-      bool valid;
-    } layers[4];
-    struct canvas frame; /* scratch copy when keys are held, kept while shown */
-    int frame_layer, frame_mods[4];
-    double frame_s;
-    bool frame_valid;
-    int dirty_x1, dirty_y1, dirty_x2, dirty_y2;
-  } base;
+    struct canvas picture; /* the layer with no finger on it, kept */
+    int mods[4];           /* what it was drawn for */
+    double s;
+  } base[OSK_LAYERS];
+  struct canvas frame; /* where the held keys are drawn over it */
 };
 
 struct server {
@@ -216,11 +210,13 @@ struct server {
     double scroll, scroll0;  /* More's list, in u: now, and when it went down */
     bool scroll_queued;      /* scrolled() is on its way */
     /* More as last drawn whole, less the list's window onto list: a scroll
-     * step only lays them out again. */
-    struct canvas card, list, frame, row;
-    bool more_valid, more_osk, more_camera, more_under_camera;
-    int more_brightness;
-    bool frame_card;
+     * step or a pressed row only lays them out again, in frame. */
+    struct canvas card, list, frame;
+    struct more {   /* what they show */
+      int tab, row; /* the targets pressed: on the card, and in the list */
+      bool osk, camera, under;
+      int brightness;
+    } more;
     int action, action_tab; /* what act() does, and on which tab */
     int actions;            /* how many of it wait */
     int brightness;         /* the panel's, in percent: 0 for not known */

@@ -9,6 +9,15 @@
 #include <stdlib.h>
 #include <string.h>
 
+bool canvas_size(struct canvas *c, int width, int height) {
+  if (c->pixels && c->width == width && c->height == height)
+    return true;
+  free(c->pixels);
+  *c = (struct canvas){malloc((size_t)width * (size_t)height * 4), width,
+                       height};
+  return c->pixels != NULL;
+}
+
 uint32_t draw_colour(uint32_t rgb, double alpha) {
   const uint32_t a = (uint32_t)lround(alpha * 255);
   const uint32_t r = (rgb >> 16 & 0xff) * a / 255,
@@ -239,12 +248,12 @@ void draw_text(const struct canvas *c, double cx, double cy, double size,
   const int px2 = x + w > c->width ? c->width - x : w;
   const int py2 = y + h > c->height ? c->height - y : h;
   for (int py = py1; py < py2; py++) {
-    uint32_t *dst = &c->pixels[(size_t)(y + py) * (size_t)c->width + (size_t)x];
+    uint32_t *dst = &c->pixels[(size_t)(y + py) * (size_t)c->width];
     const uint32_t *src = &grey[(size_t)py * (size_t)w];
     for (int px = px1; px < px2; px++) {
       const unsigned cover = src[px] & 0xff;
       if (cover)
-        over(&dst[px], colour, cover);
+        over(&dst[x + px], colour, cover);
     }
   }
 }
