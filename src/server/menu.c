@@ -342,54 +342,88 @@ static void switch_row(const struct canvas *c, double u, double t, bool pressed,
                    : draw_colour(LABEL, 1));
 }
 
+/* The line at the top of a row of More's list. Those between rows leave the
+ * icons' column out. */
+static void row_line(const struct canvas *c, double u, int row, double t) {
+  const double x = row ? 44 : 0;
+  draw_round_rect(c, x * u, t * u, (row ? 252 : MENU_LIST_W) * u, u, 0,
+                  draw_colour(INK, 0.12));
+}
+
+/* A row of More's list, its top at t: an icon, its name, and a small control
+ * at its right. */
+static void more_row(const struct canvas *c, const struct server *server,
+                     double u, int row, double t, int target) {
+  const struct panel *panel = server->panel;
+  const uint32_t sheet = draw_colour(0, 0.88);
+  if (row == 0) {
+    const bool pressed = target == LEAVE;
+    glyph(c, ANDROID, 12 * u, (t + 14) * u, 20 * u, draw_colour(LABEL, 1),
+          sheet);
+    text_from(c, u, 44, t + 24, 14, 130, draw_colour(INK, 1), "Android");
+    if (pressed)
+      draw_round_rect(c, 224 * u, (t + 10) * u, 72 * u, 28 * u, 14 * u,
+                      draw_colour(INK, 1));
+    draw_round_frame(c, 224 * u, (t + 10) * u, 72 * u, 28 * u, 14 * u, u,
+                     draw_colour(INK, pressed ? 1 : 0.40));
+    draw_text(c, 260 * u, (t + 24) * u, 12 * u, 60 * u,
+              draw_colour(pressed ? 0 : INK, 1), "Return");
+  } else if (row == 1) {
+    switch_row(c, u, t, target == KEYBOARD_ROW, KEYBOARD, "Keyboard", true,
+               server->osk.shown);
+  } else if (row == 2) {
+    const bool camera = has_camera(panel);
+    switch_row(c, u, t, target == CUTOUT, NOTCH,
+               camera ? "Use the camera area" : "No camera cutout", camera,
+               under_camera(panel));
+  } else {
+    const int percent = server->menu.brightness;
+    char value[16];
+    snprintf(value, sizeof(value), percent > 0 ? "%d%%" : "-", percent);
+    glyph(c, SUN, 12 * u, (t + 14) * u, 20 * u, draw_colour(LABEL, 1), sheet);
+    text_from(c, u, 44, t + 24, 14, 130, draw_colour(INK, 1), "Brightness");
+    key(c, u, MENU_DIMMER_X, t + 24, 28, MINUS, 14, target == DIMMER,
+        percent <= MENU_BRIGHTNESS_LEAST);
+    draw_text(c, 238 * u, (t + 24) * u, 14 * u, 40 * u, draw_colour(INK, 1),
+              value);
+    key(c, u, MENU_BRIGHTER_X, t + 24, 28, PLUS, 14, target == BRIGHTER,
+        percent <= 0 || percent >= 100);
+  }
+}
+
 /* More's rows, in a picture of their own from the first row's top left, which
- * the card shows through its window from scroll down. Each row: an icon, its
- * name, and a small control at its right. */
+ * the card shows through its window from scroll down. */
 static void more_stage(const struct canvas *c, const struct server *server,
                        double u, int target) {
-  const struct panel *panel = server->panel;
-  const double l = 0, w = MENU_LIST_W, rh = MENU_ROW_H;
-  const uint32_t divider = draw_colour(INK, 0.12), sheet = draw_colour(0, 0.88);
-  draw_round_rect(c, l * u, 0, w * u, u, 0, divider);
-  for (int i = 1; i < MENU_ROWS; i++)
-    draw_round_rect(c, (l + 44) * u, rh * i * u, 252 * u, u, 0, divider);
+  for (int i = 0; i < MENU_ROWS; i++)
+    row_line(c, u, i, i * MENU_ROW_H);
+  for (int i = 0; i < MENU_ROWS; i++)
+    more_row(c, server, u, i, i * MENU_ROW_H, target);
+}
 
-  double t = 0; /* the row's top */
-  const bool pressed = target == LEAVE;
-  glyph(c, ANDROID, (l + 12) * u, (t + 14) * u, 20 * u, draw_colour(LABEL, 1),
-        sheet);
-  text_from(c, u, l + 44, t + 24, 14, 130, draw_colour(INK, 1), "Android");
-  if (pressed)
-    draw_round_rect(c, (l + 224) * u, (t + 10) * u, 72 * u, 28 * u, 14 * u,
-                    draw_colour(INK, 1));
-  draw_round_frame(c, (l + 224) * u, (t + 10) * u, 72 * u, 28 * u, 14 * u, u,
-                   draw_colour(INK, pressed ? 1 : 0.40));
-  draw_text(c, (l + 260) * u, (t + 24) * u, 12 * u, 60 * u,
-            draw_colour(pressed ? 0 : INK, 1), "Return");
-
-  t += rh;
-  switch_row(c, u, t, target == KEYBOARD_ROW, KEYBOARD, "Keyboard", true,
-             server->osk.shown);
-
-  t += rh;
-  const bool camera = has_camera(panel);
-  switch_row(c, u, t, target == CUTOUT, NOTCH,
-             camera ? "Use the camera area" : "No camera cutout", camera,
-             under_camera(panel));
-
-  t += rh;
-  const int percent = server->menu.brightness;
-  char value[16];
-  snprintf(value, sizeof(value), percent > 0 ? "%d%%" : "-", percent);
-  glyph(c, SUN, (l + 12) * u, (t + 14) * u, 20 * u, draw_colour(LABEL, 1),
-        sheet);
-  text_from(c, u, l + 44, t + 24, 14, 130, draw_colour(INK, 1), "Brightness");
-  key(c, u, l + MENU_DIMMER_X, t + 24, 28, MINUS, 14, target == DIMMER,
-      percent <= MENU_BRIGHTNESS_LEAST);
-  draw_text(c, (l + 238) * u, (t + 24) * u, 14 * u, 40 * u, draw_colour(INK, 1),
-            value);
-  key(c, u, l + MENU_BRIGHTER_X, t + 24, 28, PLUS, 14, target == BRIGHTER,
-      percent <= 0 || percent >= 100);
+/* The row of the kept list that target is in, if it is in one, drawn again as
+ * pressed makes it. Through a window onto its lines alone, the last of which
+ * may be the next row's first. */
+static void row_again(const struct server *server, double u, int target,
+                      int pressed) {
+  const struct canvas *list = &server->menu.list;
+  const int row = target == LEAVE                          ? 0
+                  : target == KEYBOARD_ROW                 ? 1
+                  : target == CUTOUT                       ? 2
+                  : target == DIMMER || target == BRIGHTER ? 3
+                                                           : -1;
+  if (row < 0)
+    return;
+  const int top = (int)floor(row * MENU_ROW_H * u),
+            end = (int)fmin(ceil((row + 1) * MENU_ROW_H * u), list->height);
+  const struct canvas c = {list->pixels + (size_t)top * (size_t)list->width,
+                           list->width, end - top};
+  const double t = row * MENU_ROW_H - top / u;
+  memset(c.pixels, 0, (size_t)c.width * (size_t)c.height * 4);
+  row_line(&c, u, row, t);
+  if (row + 1 < MENU_ROWS)
+    row_line(&c, u, row + 1, t + MENU_ROW_H);
+  more_row(&c, server, u, row, t, pressed);
 }
 
 static int mouse_percent(const struct server *server) {
@@ -414,7 +448,9 @@ static void keys_stage(const struct canvas *c, double u, int target,
 static void forget_more(struct server *server) {
   free(server->menu.card.pixels);
   free(server->menu.list.pixels);
-  server->menu.card = server->menu.list = (struct canvas){0};
+  free(server->menu.frame.pixels);
+  server->menu.card = server->menu.list = server->menu.frame =
+      (struct canvas){0};
 }
 
 /* More's list through the card's window, from scroll down, and its bar. */
@@ -434,25 +470,54 @@ static void list_window(const struct server *server, const struct canvas *c,
   }
 }
 
-/* Hands the card's picture to its layer, and frees it. */
-static void show_card(struct server *server, struct canvas *c) {
+static void show_card(struct server *server, const struct canvas *c) {
   struct panel *panel = server->panel;
   double x, y;
   card_corner(server, &x, &y);
   panel->menu(panel, c->pixels, c->width, c->height, (int)lround(x),
               (int)lround(y), density(panel));
-  free(c->pixels);
+}
+
+/* More from its kept pictures, or false if they are of something else. */
+static bool more_again(struct server *server, double u, int w, int h,
+                       const struct more *now) {
+  struct more *was = &server->menu.more;
+  const struct canvas *card = &server->menu.card;
+  if (!card->pixels || card->width != w || card->height != h ||
+      was->tab != now->tab || was->osk != now->osk ||
+      was->camera != now->camera || was->under != now->under ||
+      was->brightness != now->brightness ||
+      !canvas_size(&server->menu.frame, w, h))
+    return false;
+  if (was->row != now->row) {
+    row_again(server, u, was->row, now->row);
+    row_again(server, u, now->row, now->row);
+    was->row = now->row;
+  }
+  memcpy(server->menu.frame.pixels, card->pixels, (size_t)w * (size_t)h * 4);
+  list_window(server, &server->menu.frame, u);
+  show_card(server, &server->menu.frame);
+  return true;
 }
 
 static void draw_card(struct server *server) {
   struct panel *panel = server->panel;
   const double u = u_of(panel) * density(panel); /* in the glass's pixels */
   const int w = (int)ceil(MENU_CARD_W * u), h = (int)ceil(MENU_CARD_H * u);
+  const int target = server->menu.target, tab = server->menu.tab;
+  const bool on_tab = target >= TAB && target < TAB + MENU_TABS;
+  const struct more more = {.tab = on_tab ? target : NOTHING,
+                            .row = on_tab ? NOTHING : target,
+                            .osk = server->osk.shown,
+                            .camera = has_camera(panel),
+                            .under = under_camera(panel),
+                            .brightness = server->menu.brightness};
+  if (tab == MENU_MORE && more_again(server, u, w, h, &more))
+    return;
   forget_more(server);
   struct canvas c = {calloc((size_t)w * (size_t)h, 4), w, h};
   if (!c.pixels)
     return;
-  const int target = server->menu.target, tab = server->menu.tab;
   draw_round_rect(&c, 0, 0, MENU_CARD_W * u, MENU_CARD_H * u, 22 * u,
                   draw_colour(0, 0.88));
   draw_round_frame(&c, 0, 0, MENU_CARD_W * u, MENU_CARD_H * u, 22 * u, u,
@@ -521,43 +586,27 @@ static void draw_card(struct server *server) {
     struct canvas list = {NULL, (int)ceil(MENU_LIST_W * u),
                           (int)ceil(MENU_ROWS * MENU_ROW_H * u)};
     list.pixels = calloc((size_t)list.width * (size_t)list.height, 4);
-    struct canvas card = {malloc((size_t)w * (size_t)h * 4), w, h};
-    if (list.pixels && card.pixels) {
+    if (list.pixels) {
       more_stage(&list, server, u, target);
-      memcpy(card.pixels, c.pixels, (size_t)w * (size_t)h * 4);
       server->menu.list = list;
-      server->menu.card = card;
-      list_window(server, &c, u);
-    } else {
-      free(list.pixels);
-      free(card.pixels);
+      server->menu.card = c;
+      server->menu.more = more;
+      if (!more_again(server, u, w, h, &more))
+        forget_more(server); /* no memory: the card stays as it was */
+      return;
     }
   }
   show_card(server, &c);
+  free(c.pixels);
 }
 
-/* A scroll step: the card kept by the last whole draw, with the list laid on
- * it again from the new scroll. */
+/* A scroll step. */
 static void scrolled(void *data) {
   struct server *server = data;
-  struct panel *panel = server->panel;
   server->menu.scroll_queued = false;
-  if (!panel->menu || !server->shown || !server->menu.open ||
-      server->menu.tab != MENU_MORE)
-    return;
-  const double u = u_of(panel) * density(panel);
-  const struct canvas *kept = &server->menu.card;
-  const size_t size = (size_t)kept->width * (size_t)kept->height * 4;
-  struct canvas c = {NULL, kept->width, kept->height};
-  if (!kept->pixels || kept->width != (int)ceil(MENU_CARD_W * u) ||
-      kept->height != (int)ceil(MENU_CARD_H * u) ||
-      !(c.pixels = malloc(size))) {
+  if (server->panel->menu && server->shown && server->menu.open &&
+      server->menu.tab == MENU_MORE)
     draw_card(server);
-    return;
-  }
-  memcpy(c.pixels, kept->pixels, size);
-  list_window(server, &c, u);
-  show_card(server, &c);
 }
 
 static int idle(void *data) {

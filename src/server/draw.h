@@ -3,6 +3,7 @@
 #ifndef ZG_DRAW_H
 #define ZG_DRAW_H
 
+#include <stdbool.h>
 #include <stdint.h>
 
 /* Shapes for Zygone's menu, drawn over what is there, with their edges smoothed
@@ -13,6 +14,10 @@ struct canvas {
   uint32_t *pixels;
   int width, height;
 };
+
+/* c with pixels of that size, what is in them anything. False when there is no
+ * memory. */
+bool canvas_size(struct canvas *c, int width, int height);
 
 /* 0xRRGGBB at alpha 0 to 1, premultiplied. */
 uint32_t draw_colour(uint32_t rgb, double alpha);

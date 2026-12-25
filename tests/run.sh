@@ -34,6 +34,7 @@ check "one guest owns the screen: its namespace, not another's, and Zygone's own
 check "the daemon, in a folder of its own, with screen processes and guests that misbehave" "$BIN/daemon" "$T/daemon"
 check "the phone's buttons, and a headset's that is pulled out" "$BIN/keys"
 check "the menu's degree sign at every size, never a '?'" "$BIN/glyphs"
+check "the keyboard and More, drawn from kept pictures, are what a new draw gives" "$BIN/kept"
 check "Clawd's show, whole, on panels of every shape" "$BIN/show"
 check "Android's crash recovery: a mitigation in the last hour stops a takeover, read as Android writes it" \
     sh -c 'javac -source 8 -target 8 -Xlint:-options -d "$1" java/zygone/Watchdog.java tests/WatchdogTest.java && java -cp "$1" WatchdogTest "$1"' - "$T"

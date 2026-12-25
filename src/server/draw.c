@@ -7,6 +7,16 @@
 #include <math.h>
 #include <stdbool.h>
 #include <stdlib.h>
+#include <string.h>
+
+bool canvas_size(struct canvas *c, int width, int height) {
+  if (c->pixels && c->width == width && c->height == height)
+    return true;
+  free(c->pixels);
+  *c = (struct canvas){malloc((size_t)width * (size_t)height * 4), width,
+                       height};
+  return c->pixels != NULL;
+}
 
 uint32_t draw_colour(uint32_t rgb, double alpha) {
   const uint32_t a = (uint32_t)lround(alpha * 255);
@@ -43,22 +53,38 @@ static void fill_core(const struct canvas *c, double x1, double y1, double x2,
                       const double *core, bool hollow, uint32_t colour) {
   const int top = y1 < 1 ? 0 : (int)floor(y1) - 1,
             left = x1 < 1 ? 0 : (int)floor(x1) - 1;
-  for (int py = top; py <= (int)ceil(y2) && py < c->height; py++)
-    for (int px = left; px <= (int)ceil(x2) && px < c->width; px++) {
-      uint32_t *pixel = &c->pixels[(size_t)py * (size_t)c->width + (size_t)px];
-      if (core && px >= core[0] && px + 1 <= core[2] && py >= core[1] &&
-          py + 1 <= core[3]) {
-        if (hollow) { /* to the core's far side at once */
-          px = (int)core[2] - 1;
-          continue;
-        }
-        over(pixel, colour, 255);
-        continue;
+  const int max_y = (int)ceil(y2) < c->height ? (int)ceil(y2) : c->height - 1;
+  const int max_x = (int)ceil(x2) < c->width ? (int)ceil(x2) : c->width - 1;
+  const bool solid = (colour >> 24) == 0xff;
+  for (int py = top; py <= max_y; py++) {
+    uint32_t *row = &c->pixels[(size_t)py * (size_t)c->width];
+    int cx1 = max_x + 1, cx2 = max_x + 1;
+    if (core && core[2] > core[0] && py >= core[1] && py + 1 <= core[3]) {
+      const int c0 = (int)ceil(core[0]), c1 = (int)floor(core[2]);
+      if (c0 < c1) {
+        cx1 = c0 < left ? left : c0 > max_x + 1 ? max_x + 1 : c0;
+        cx2 = c1 < cx1 ? cx1 : c1 > max_x + 1 ? max_x + 1 : c1;
       }
+    }
+    for (int px = left; px < cx1; px++) {
       const double d = 0.5 - distance(shape, px + 0.5, py + 0.5);
       if (d > 0)
-        over(pixel, colour, d >= 1 ? 255 : (unsigned)(d * 255));
+        over(&row[px], colour, d >= 1 ? 255 : (unsigned)(d * 255));
     }
+    if (!hollow) {
+      if (solid)
+        for (int px = cx1; px < cx2; px++)
+          row[px] = colour;
+      else
+        for (int px = cx1; px < cx2; px++)
+          over(&row[px], colour, 255);
+    }
+    for (int px = cx2; px <= max_x; px++) {
+      const double d = 0.5 - distance(shape, px + 0.5, py + 0.5);
+      if (d > 0)
+        over(&row[px], colour, d >= 1 ? 255 : (unsigned)(d * 255));
+    }
+  }
 }
 
 static void fill(const struct canvas *c, double x1, double y1, double x2,
@@ -168,16 +194,27 @@ void draw_arc(const struct canvas *c, double cx, double cy, double radius,
 
 void draw_picture(const struct canvas *c, const struct canvas *src, int x,
                   int y, int src_y, int rows) {
+  const int start = x < 0 ? -x : 0;
+  const int end = x + src->width > c->width ? c->width - x : src->width;
+  if (start >= end)
+    return;
+  const int n = end - start;
   for (int row = 0; row < rows; row++) {
     const int from = src_y + row, to = y + row;
     if (from < 0 || from >= src->height || to < 0 || to >= c->height)
       continue;
-    for (int px = 0; px < src->width && x + px < c->width; px++) {
-      const uint32_t colour =
-          src->pixels[(size_t)from * (size_t)src->width + (size_t)px];
-      if (colour && x + px >= 0)
-        over(&c->pixels[(size_t)to * (size_t)c->width + (size_t)(x + px)],
-             colour, 255);
+    uint32_t *dst =
+        &c->pixels[(size_t)to * (size_t)c->width + (size_t)(x + start)];
+    const uint32_t *s =
+        &src->pixels[(size_t)from * (size_t)src->width + (size_t)start];
+    for (int px = 0; px < n; px++) {
+      const uint32_t colour = s[px];
+      if (!colour)
+        continue;
+      if ((colour >> 24) == 0xff)
+        dst[px] = colour;
+      else
+        over(&dst[px], colour, 255);
     }
   }
 }
@@ -190,20 +227,33 @@ double draw_text_width(double size, const char *line) {
  * the canvas in the colour asked for. */
 void draw_text(const struct canvas *c, double cx, double cy, double size,
                double room, uint32_t colour, const char *line) {
+  static uint32_t *grey;
+  static size_t grey_cap;
   const double wide = fmin(draw_text_width(size, line), room);
   const int x = (int)floor(cx - wide / 2) - 2, y = (int)floor(cy - size) - 2;
   const int w = (int)ceil(wide) + 4, h = (int)ceil(2 * size) + 4;
-  uint32_t *grey = calloc((size_t)w * (size_t)h, 4);
-  if (!grey)
+  if (w <= 0 || h <= 0)
     return;
+  const size_t need = (size_t)w * (size_t)h;
+  if (need > grey_cap) {
+    uint32_t *grown = realloc(grey, need * 4);
+    if (!grown)
+      return;
+    grey = grown;
+    grey_cap = need;
+  }
+  memset(grey, 0, need * 4);
   splash_text(grey, w, h, cx - x, cy - y, size, room, 0xffffffu, line);
-  for (int py = 0; py < h; py++)
-    for (int px = 0; px < w; px++) {
-      const unsigned cover = grey[(size_t)py * (size_t)w + (size_t)px] & 0xff;
-      if (cover && x + px >= 0 && y + py >= 0 && x + px < c->width &&
-          y + py < c->height)
-        over(&c->pixels[(size_t)(y + py) * (size_t)c->width + (size_t)(x + px)],
-             colour, cover);
+  const int px1 = x < 0 ? -x : 0, py1 = y < 0 ? -y : 0;
+  const int px2 = x + w > c->width ? c->width - x : w;
+  const int py2 = y + h > c->height ? c->height - y : h;
+  for (int py = py1; py < py2; py++) {
+    uint32_t *dst = &c->pixels[(size_t)(y + py) * (size_t)c->width];
+    const uint32_t *src = &grey[(size_t)py * (size_t)w];
+    for (int px = px1; px < px2; px++) {
+      const unsigned cover = src[px] & 0xff;
+      if (cover)
+        over(&dst[x + px], colour, cover);
     }
-  free(grey);
+  }
 }

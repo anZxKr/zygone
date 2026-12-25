@@ -131,6 +131,7 @@ struct keyboard {
 };
 
 struct osk_key;
+#define OSK_LAYERS 4
 /* Zygone's own keyboard, osk.c's. */
 struct osk {
   bool shown;
@@ -146,10 +147,11 @@ struct osk {
     bool shift;                /* Shift went down for it alone */
   } fingers[MAX_FINGERS];
   struct {
-    struct canvas picture; /* the keyboard with no finger on it, kept */
-    int layer, mods[4];    /* what it was drawn for */
+    struct canvas picture; /* the layer with no finger on it, kept */
+    int mods[4];           /* what it was drawn for */
     double s;
-  } base;
+  } base[OSK_LAYERS];
+  struct canvas frame; /* where the held keys are drawn over it */
 };
 
 struct server {
@@ -208,8 +210,13 @@ struct server {
     double scroll, scroll0;  /* More's list, in u: now, and when it went down */
     bool scroll_queued;      /* scrolled() is on its way */
     /* More as last drawn whole, less the list's window onto list: a scroll
-     * step only lays them out again. */
-    struct canvas card, list;
+     * step or a pressed row only lays them out again, in frame. */
+    struct canvas card, list, frame;
+    struct more {   /* what they show */
+      int tab, row; /* the targets pressed: on the card, and in the list */
+      bool osk, camera, under;
+      int brightness;
+    } more;
     int action, action_tab; /* what act() does, and on which tab */
     int actions;            /* how many of it wait */
     int brightness;         /* the panel's, in percent: 0 for not known */

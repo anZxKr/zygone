@@ -146,6 +146,9 @@ static const struct row layers[][OSK_ROWS] = {
             {OSK_FN_NAV, 6, nav},
             {OSK_BOTTOM, 7, bottom_others}}};
 
+_Static_assert(sizeof(layers) / sizeof(layers[0]) == OSK_LAYERS,
+               "a kept picture for each layer");
+
 /* Shift, Ctrl, Alt, Super: server->osk.mods in this order. */
 static const uint16_t modifier_keys[] = {KEY_LEFTSHIFT, KEY_LEFTCTRL,
                                          KEY_LEFTALT, KEY_LEFTMETA};
@@ -320,21 +323,27 @@ static void draw_keys(const struct canvas *c, const struct server *server,
 }
 
 void osk_forget(struct server *server) {
-  free(server->osk.base.picture.pixels);
-  server->osk.base.picture = (struct canvas){0};
+  for (int i = 0; i < OSK_LAYERS; i++) {
+    free(server->osk.base[i].picture.pixels);
+    server->osk.base[i].picture = (struct canvas){0};
+  }
+  free(server->osk.frame.pixels);
+  server->osk.frame = (struct canvas){0};
 }
 
 /* Drawn whole for each touch, the keyboard took 21 ms on the A16 and 38 on the
- * A01, and the guest's frames waited. NULL when there is no memory. */
+ * A01, and the guest's frames waited. So did a tap on ?123 while only one layer
+ * was kept: 30 ms on the S10. NULL when there is no memory. */
 static const uint32_t *base_of(struct server *server, int width, int height,
                                const struct osk_grid *g, double s) {
   struct osk *osk = &server->osk;
-  struct canvas *c = &osk->base.picture;
+  const int layer = osk->layer;
+  struct canvas *c = &osk->base[layer].picture;
   if (c->pixels && c->width == width && c->height == height &&
-      osk->base.s == s && osk->base.layer == osk->layer &&
-      memcmp(osk->base.mods, osk->mods, sizeof(osk->mods)) == 0)
+      osk->base[layer].s == s &&
+      memcmp(osk->base[layer].mods, osk->mods, sizeof(osk->mods)) == 0)
     return c->pixels;
-  osk_forget(server);
+  free(c->pixels);
   *c = (struct canvas){malloc((size_t)width * (size_t)height * 4), width,
                        height};
   if (!c->pixels)
@@ -342,9 +351,8 @@ static const uint32_t *base_of(struct server *server, int width, int height,
   ground(c, 0, 0, width, height);
   draw_round_rect(c, 0, 0, width, s, 0, draw_colour(INK, 0.12));
   draw_keys(c, server, g, s, false);
-  osk->base.s = s;
-  osk->base.layer = osk->layer;
-  memcpy(osk->base.mods, osk->mods, sizeof(osk->mods));
+  osk->base[layer].s = s;
+  memcpy(osk->base[layer].mods, osk->mods, sizeof(osk->mods));
   return c->pixels;
 }
 
@@ -360,13 +368,23 @@ void osk_draw(struct server *server) {
   const struct osk_grid g = grid_of(panel);
   const double k = (panel->zoom > 0 ? panel->zoom : 100) / 100.0,
                s = u_of(panel) * k; /* in the glass's pixels */
-  struct canvas c = {NULL, (int)lround(panel->width * k),
-                     (int)ceil(g.height * s)};
-  const size_t size = (size_t)c.width * (size_t)c.height * 4;
-  const uint32_t *base = base_of(server, c.width, c.height, &g, s);
-  if (!base || !(c.pixels = malloc(size)))
+  const int width = (int)lround(panel->width * k),
+            height = (int)ceil(g.height * s),
+            y = panel->height - osk_height(server);
+  const uint32_t *base = base_of(server, width, height, &g, s);
+  if (!base)
     return;
-  memcpy(c.pixels, base, size);
+  bool held = false;
+  for (int i = 0; i < MAX_FINGERS; i++)
+    held |= server->osk.fingers[i].key != NULL;
+  if (!held) {
+    panel->keyboard(panel, base, width, height, 0, y, k);
+    return;
+  }
+  if (!canvas_size(&server->osk.frame, width, height))
+    return;
+  const struct canvas c = server->osk.frame;
+  memcpy(c.pixels, base, (size_t)width * (size_t)height * 4);
   draw_keys(&c, server, &g, s, true);
   const struct row *rows = layers[server->osk.layer];
   /* Over a character under a finger, upright only: on its side a key is wider
@@ -389,9 +407,7 @@ void osk_draw(struct server *server) {
     draw_text(&c, (bx + 22) * s, (by + 24) * s, 24 * s, 40 * s,
               draw_colour(0, 1), label_of(server, key));
   }
-  panel->keyboard(panel, c.pixels, c.width, c.height, 0,
-                  panel->height - osk_height(server), k);
-  free(c.pixels);
+  panel->keyboard(panel, c.pixels, width, height, 0, y, k);
 }
 
 /* Taps move a modifier off, once, locked, off. Once and locked hold its key
