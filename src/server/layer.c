@@ -80,10 +80,8 @@ static int (*from_handle)(const AHardwareBuffer_Desc *desc,
 
 /* One panel in this process. */
 static ANativeWindow *window;
-static ASurfaceControl *pixels_layer, *cursor_layer, *menu_layer, *button_layer,
-    *keyboard_layer;
-static bool pixels_shown, cursor_shown, menu_shown, button_shown,
-    keyboard_shown;
+static ASurfaceControl *pixels_layer;
+static bool pixels_shown;
 /* The guest's pictures, bottom first, one layer each: made when a stack first
  * needs that many. */
 static ASurfaceControl *picture_layers[MAX_SHOWN];
@@ -104,7 +102,8 @@ enum {
   Z_KEYBOARD = Z_PICTURES + MAX_SHOWN,
   Z_CURSOR,
   Z_MENU,
-  Z_BUTTON
+  Z_BUTTON,
+  Z_END
 };
 static const struct panel *the_panel;
 
@@ -1258,73 +1257,158 @@ static bool own_init(struct panel *panel) {
   return true;
 }
 
+/* The layers above the picture, by their Z less Z_KEYBOARD. Each has pictures
+ * of its own that take turns while it is shown: a new one for each redraw took
+ * 3 ms more on the A16. */
+#define OVERLAYS (Z_END - Z_KEYBOARD)
+static struct overlay {
+  ASurfaceControl *layer;
+  bool shown;
+  int width, height; /* of made */
+  AHardwareBuffer *made[RING_SIZE];
+  struct ring ring; /* under ring_mutex, and set too */
+  unsigned int set; /* counts the sizes they had */
+  int given;        /* the one Android got last, or -1 */
+  bool said;        /* that Android held them all, once a set */
+} overlays[OVERLAYS];
+
+/* As posted_done(): context is the picture before, of which layer and set. */
+static void overlay_done(void *context, ASurfaceTransactionStats *stats) {
+  const uintptr_t before = (uintptr_t)context, which = before / RING_SIZE;
+  struct overlay *o = &overlays[which % OVERLAYS];
+  wait_fence(
+      ASurfaceTransactionStats_getPreviousReleaseFenceFd(stats, o->layer));
+  pthread_mutex_lock(&ring_mutex);
+  if (which / OVERLAYS == o->set % SETS)
+    ring_back(&o->ring, (int)(before % RING_SIZE));
+  pthread_mutex_unlock(&ring_mutex);
+}
+
+/* Android keeps the one it shows. */
+static void overlay_free(struct overlay *o) {
+  for (int i = 0; i < RING_SIZE; i++) {
+    if (o->made[i])
+      AHardwareBuffer_release(o->made[i]);
+    o->made[i] = NULL;
+  }
+  o->width = o->height = 0;
+  o->given = -1;
+  o->said = false;
+  pthread_mutex_lock(&ring_mutex);
+  ring_init(&o->ring, (struct rect){0});
+  o->set++;
+  pthread_mutex_unlock(&ring_mutex);
+}
+
+/* pixels in a picture for Android, allocated if *buffer is NULL. */
+static bool overlay_fill(AHardwareBuffer **buffer, const uint32_t *pixels,
+                         int width, int height) {
+  AHardwareBuffer_Desc desc = {.width = (uint32_t)width,
+                               .height = (uint32_t)height,
+                               .layers = 1,
+                               .format = AHARDWAREBUFFER_FORMAT_R8G8B8A8_UNORM,
+                               .usage =
+                                   AHARDWAREBUFFER_USAGE_GPU_SAMPLED_IMAGE |
+                                   AHARDWAREBUFFER_USAGE_COMPOSER_OVERLAY |
+                                   AHARDWAREBUFFER_USAGE_CPU_WRITE_RARELY};
+  uint32_t *to = NULL;
+  if ((!*buffer && AHardwareBuffer_allocate(&desc, buffer) != 0) ||
+      AHardwareBuffer_lock(*buffer, AHARDWAREBUFFER_USAGE_CPU_WRITE_RARELY, -1,
+                           NULL, (void **)&to) != 0) {
+    LOGE("no %dx%d picture for a layer of Zygone's own", width, height);
+    return false;
+  }
+  AHardwareBuffer_describe(*buffer, &desc);
+  for (int row = 0; row < height; row++)
+    memcpy(to + (size_t)row * desc.stride, pixels + (size_t)row * (size_t)width,
+           (size_t)width * 4);
+  AHardwareBuffer_unlock(*buffer, NULL);
+  return true;
+}
+
+static void overlay_draw(ASurfaceTransaction *t, struct overlay *o,
+                         const uint32_t *pixels, int width, int height) {
+  if (o->width != width || o->height != height) {
+    overlay_free(o);
+    o->width = width;
+    o->height = height;
+  }
+  pthread_mutex_lock(&ring_mutex);
+  const int which = ring_take(&o->ring, &(struct rect){0});
+  const uintptr_t set = o->set % SETS;
+  pthread_mutex_unlock(&ring_mutex);
+  /* The guest's frames would wait for one to come back: up to 30 ms on the S10
+   * while More scrolled. This one is new instead. */
+  if (which < 0 && !o->said) {
+    LOGE("Android holds all %d pictures of Zygone's layer %d, %dx%d: a new one "
+         "for each redraw until one is back",
+         RING_SIZE, (int)(o - overlays), width, height);
+    o->said = true;
+  }
+  AHardwareBuffer *extra = NULL,
+                  **buffer = which < 0 ? &extra : &o->made[which];
+  if (overlay_fill(buffer, pixels, width, height)) {
+    ASurfaceTransaction_setBuffer(t, o->layer, *buffer, -1);
+    if (o->given >= 0)
+      ASurfaceTransaction_setOnComplete(
+          t,
+          (void *)((set * OVERLAYS + (uintptr_t)(o - overlays)) * RING_SIZE +
+                   (uintptr_t)o->given),
+          overlay_done);
+    o->given = which;
+  } else if (which >= 0) {
+    pthread_mutex_lock(&ring_mutex);
+    ring_back(&o->ring, which);
+    pthread_mutex_unlock(&ring_mutex);
+  }
+  if (extra)
+    AHardwareBuffer_release(extra); /* the transaction has its own hold */
+}
+
 /* A layer of premultiplied pixels above the picture: Zygone's keyboard, the
  * mouse's cursor above it, and the menu above that. Moving it moves the layer,
- * and nothing is drawn. */
-static void overlay(ASurfaceControl *layer, bool *shown, int z,
-                    struct panel *panel, const uint32_t *pixels, int width,
-                    int height, int x, int y, double density) {
+ * and nothing is drawn. Hidden, it keeps the picture it had, for a cursor that
+ * comes back as it was. */
+static void overlay(int z, struct panel *panel, const uint32_t *pixels,
+                    int width, int height, int x, int y, double density) {
+  struct overlay *o = &overlays[z - Z_KEYBOARD];
   const bool visible = width > 0 && height > 0;
-  AHardwareBuffer *buffer = NULL;
-  if (!visible && !*shown)
+  if (!visible && !o->shown)
     return;
   ASurfaceTransaction *t = ASurfaceTransaction_create();
-  if (visible && pixels) {
-    AHardwareBuffer_Desc desc = {
-        .width = (uint32_t)width,
-        .height = (uint32_t)height,
-        .layers = 1,
-        .format = AHARDWAREBUFFER_FORMAT_R8G8B8A8_UNORM,
-        .usage = AHARDWAREBUFFER_USAGE_GPU_SAMPLED_IMAGE |
-                 AHARDWAREBUFFER_USAGE_COMPOSER_OVERLAY |
-                 AHARDWAREBUFFER_USAGE_CPU_WRITE_OFTEN};
-    uint32_t *to = NULL;
-    if (AHardwareBuffer_allocate(&desc, &buffer) == 0 &&
-        AHardwareBuffer_lock(buffer, AHARDWAREBUFFER_USAGE_CPU_WRITE_OFTEN, -1,
-                             NULL, (void **)&to) == 0) {
-      AHardwareBuffer_describe(buffer, &desc);
-      for (int row = 0; row < height; row++)
-        memcpy(to + (size_t)row * desc.stride,
-               pixels + (size_t)row * (size_t)width, (size_t)width * 4);
-      AHardwareBuffer_unlock(buffer, NULL);
-      ASurfaceTransaction_setBuffer(t, layer, buffer, -1);
-    }
-  }
+  if (visible && pixels)
+    overlay_draw(t, o, pixels, width, height);
+  else if (!visible)
+    overlay_free(o);
   const int w = (int)lround(width / density), h = (int)lround(height / density);
-  if (visible && place(t, layer, panel, (struct rect){0, 0, width, height},
+  if (visible && place(t, o->layer, panel, (struct rect){0, 0, width, height},
                        (struct rect){x, y, x + w, y + h}, z))
-    ASurfaceTransaction_setBufferTransparency(t, layer, TRANSLUCENT);
+    ASurfaceTransaction_setBufferTransparency(t, o->layer, TRANSLUCENT);
   else
-    ASurfaceTransaction_setVisibility(t, layer, false);
+    ASurfaceTransaction_setVisibility(t, o->layer, false);
   ASurfaceTransaction_apply(t);
   ASurfaceTransaction_delete(t);
-  if (buffer)
-    AHardwareBuffer_release(buffer); /* SurfaceFlinger has its own hold */
-  *shown = visible;
+  o->shown = visible;
 }
 
 static void cursor(struct panel *panel, const uint32_t *pixels, int width,
                    int height, int x, int y, double density) {
-  overlay(cursor_layer, &cursor_shown, Z_CURSOR, panel, pixels, width, height,
-          x, y, density);
+  overlay(Z_CURSOR, panel, pixels, width, height, x, y, density);
 }
 
 static void menu(struct panel *panel, const uint32_t *pixels, int width,
                  int height, int x, int y, double density) {
-  overlay(menu_layer, &menu_shown, Z_MENU, panel, pixels, width, height, x, y,
-          density);
+  overlay(Z_MENU, panel, pixels, width, height, x, y, density);
 }
 
 static void button(struct panel *panel, const uint32_t *pixels, int width,
                    int height, int x, int y, double density) {
-  overlay(button_layer, &button_shown, Z_BUTTON, panel, pixels, width, height,
-          x, y, density);
+  overlay(Z_BUTTON, panel, pixels, width, height, x, y, density);
 }
 
 static void keyboard(struct panel *panel, const uint32_t *pixels, int width,
                      int height, int x, int y, double density) {
-  overlay(keyboard_layer, &keyboard_shown, Z_KEYBOARD, panel, pixels, width,
-          height, x, y, density);
+  overlay(Z_KEYBOARD, panel, pixels, width, height, x, y, density);
 }
 
 /* Our own pictures again, at the panel's size now. Android holds the ones it
@@ -1398,10 +1482,13 @@ void layer_init(struct panel *panel, ANativeWindow *on) {
     LOGE("no pictures of our own: drawing into the window's");
     panel_view(panel, 0, 100); /* which do not turn, and have its size */
   }
-  menu_layer = ASurfaceControl_createFromWindow(window, "zygone menu");
-  button_layer = ASurfaceControl_createFromWindow(window, "zygone button");
-  keyboard_layer = ASurfaceControl_createFromWindow(window, "zygone keyboard");
-  if (menu_layer && button_layer && keyboard_layer) {
+  static const char *const names[OVERLAYS] = {
+      "zygone keyboard", "zygone cursor", "zygone menu", "zygone button"};
+  for (int i = 0; i < OVERLAYS; i++)
+    overlays[i].layer = ASurfaceControl_createFromWindow(window, names[i]);
+  if (overlays[Z_KEYBOARD - Z_KEYBOARD].layer &&
+      overlays[Z_MENU - Z_KEYBOARD].layer &&
+      overlays[Z_BUTTON - Z_KEYBOARD].layer) {
     panel->menu = menu;
     panel->button = button;
     panel->keyboard = keyboard;
@@ -1430,8 +1517,7 @@ void layer_init(struct panel *panel, ANativeWindow *on) {
     return;
   picture_layers[0] =
       ASurfaceControl_createFromWindow(window, "zygone picture");
-  cursor_layer = ASurfaceControl_createFromWindow(window, "zygone cursor");
-  if (!picture_layers[0] || !cursor_layer) {
+  if (!picture_layers[0] || !overlays[Z_CURSOR - Z_KEYBOARD].layer) {
     close(ends[0]);
     close(ends[1]);
     return;
