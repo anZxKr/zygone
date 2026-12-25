@@ -1,6 +1,6 @@
-<img src="docs/resources/readme/hero.jpg" alt="Zygone: KDE Plasma on a Galaxy A16 and a Galaxy S10, drawn by Zygone on the phones' own screens" width="100%">
+<img src="docs/resources/readme/hero.jpg" alt="KDE Plasma on two phones lying on a table: Arch Linux on a Galaxy A16, and Debian 13 on a Galaxy S10 with Zygone's menu open" width="100%">
 
-<p align="center"><sub>KDE Plasma on a Galaxy A16 (front) and a Galaxy S10, both drawn by Zygone. The card on each screen is Zygone's own menu.</sub></p>
+<p align="center"><sub>KDE Plasma on a Galaxy A16 with Arch Linux (top) and a Galaxy S10 with Debian 13, both drawn by Zygone. The card on the S10 is Zygone's own menu.</sub></p>
 
 [![Latest release](https://img.shields.io/github/v/release/ravindu644/zygone?label=Release&style=for-the-badge)](https://github.com/ravindu644/zygone/releases/latest)
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg?style=for-the-badge)](./LICENSE)
